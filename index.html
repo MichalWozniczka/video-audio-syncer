@@ -37,6 +37,7 @@ h1{font-size:22px;margin:2px 0 4px;letter-spacing:-.01em}
 .drop h3{margin:0 0 2px;font-size:15px}
 .drop p{margin:0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
 .note{font-size:12px;color:var(--muted);margin:6px 2px 0}
+.videoHint{grid-column:1;margin-top:0}
 button{appearance:none;border:0;border-radius:999px;padding:11px 16px;font-weight:700;cursor:pointer;font-size:14px;font-family:inherit}
 .primary{background:var(--accent);color:#fff;width:100%;margin-top:12px;padding:13px}
 .primary:disabled{opacity:.45;cursor:not-allowed}
@@ -151,6 +152,7 @@ input[type=range]{flex:1;accent-color:var(--accent);min-width:120px}
       <h3>Audio</h3><p id="metaSong">Upload (video, screen recording, or audio)</p>
       <input type="file" id="fileSong" accept="video/*,audio/*,.mp4,.mov,.webm,.m4v,.mkv,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac" hidden>
     </div>
+    <p class="note videoHint">HINT: iPhone users, select from files and not from gallery for faster upload and higher quality</p>
   </div>
   <section class="playerSec" id="playerSec">
     <video class="main sourceHidden" id="vid" playsinline preload="metadata"></video>
@@ -1220,10 +1222,22 @@ function coarseAlign(danceSpec, songSpec){
   var scores=[];
   for(var lag=lagMin;lag<=lagMax;lag++) scores.push({lag:lag, score:total[((lag%n)+n)%n]});
   scores.sort(function(a,b){return b.score-a.score});
+  // A8: candidates must be DISTINCT peaks, not neighbors of one peak.
+  // The old 0.5s suppression let a single mirage fill all five slots
+  // (IMG_0554: five candidates at 199.6–202.0s, all the same wrong peak,
+  // while the true offset never reached verification). The mirage wins
+  // the raw sum because the log-mel features give the track's fade-out
+  // extreme negative z-scores: the clip's quiet tail landing on the fade
+  // multiplies into a dominating positive sum that outscores the true
+  // alignment. So the pool is diversified instead: non-maximum
+  // suppression with 5s minimum separation, widened to the top 8 peaks,
+  // so a repeated instance can reach verification — and the confidence
+  // gate's consistency check (below) rejects any candidate whose match
+  // does not hold across the whole clip, mirage included.
   var cands=[];
-  for(var s=0;s<scores.length&&cands.length<5;s++){
+  for(var s=0;s<scores.length&&cands.length<8;s++){
     var cand=scores[s], ok=true;
-    for(var c2=0;c2<cands.length;c2++){ if(Math.abs(cands[c2].lag-cand.lag)*HOP/TARGET_SR<=0.5){ok=false;break;} }
+    for(var c2=0;c2<cands.length;c2++){ if(Math.abs(cands[c2].lag-cand.lag)*HOP/TARGET_SR<=5){ok=false;break;} }
     if(ok) cands.push({lag:cand.lag, score:cand.score, sec:cand.lag*HOP/TARGET_SR});
   }
   log('Coarse search range: '+(lagMin*HOP/TARGET_SR).toFixed(1)+'s .. '+(lagMax*HOP/TARGET_SR).toFixed(1)+'s (full range, negative offsets included, >=10s overlap guaranteed)');
@@ -1284,17 +1298,31 @@ function evaluateCandidate(dancePCM, songPCM, coarseSec){
     if(!r) continue;
     wins.push({start:start, offset:r.offset, score:r.score, rms:r.rms});
   }
-  if(!wins.length) return {coarseSec:coarseSec, wins:wins, topHalf:[], verifiedScore:0, medianOffset:coarseSec, bestScore:0, spread:Infinity, overlapSec:overlapSec, medianOverlapSec:overlapSec};
+  if(!wins.length) return {coarseSec:coarseSec, wins:wins, topHalf:[], bottomHalf:[], verifiedScore:0, bottomMedian:null, consistencyRatio:null, consistencyApplies:false, consistencyOk:true, medianOffset:coarseSec, bestScore:0, spread:Infinity, overlapSec:overlapSec, medianOverlapSec:overlapSec};
   var byScore=wins.slice().sort(function(a,b){return b.score-a.score});
   var takeN=Math.max(1, Math.ceil(wins.length/2));
   var topHalf=byScore.slice(0, takeN);
+  // A8 consistency stats: the verified score only reads the TOP half of
+  // the windows, so a candidate whose match collapses in the other half
+  // (IMG_0554 at +200.8s: windows 0.19–0.24 in the first half, 0.03–0.09
+  // in the second) used to sail through. Bottom-half median and the
+  // bottom/top ratio expose that; the confidence gate rejects the
+  // candidate when the ratio is under 0.25 (see gateVerdict). With
+  // fewer than 4 windows the check is vacuous (always passes).
+  var bottomHalf=byScore.slice(takeN);
+  var bottomMedian=bottomHalf.length? medianOf(bottomHalf.map(function(w){return w.score})) : null;
+  var verifiedScore=medianOf(topHalf.map(function(w){return w.score}));
+  var consistencyApplies=wins.length>=4&&bottomMedian!==null;
+  var consistencyRatio=(consistencyApplies&&verifiedScore>0)? bottomMedian/verifiedScore : null;
+  var consistencyOk=!consistencyApplies||bottomMedian>=0.25*verifiedScore;
   var offs=topHalf.map(function(w){return w.offset});
   var medOff=medianOf(offs);
   var medOvStart=Math.max(0,-medOff), medOvEnd=Math.min(danceSecTotal, songSecTotal-medOff);
   var medianOverlapSec=Math.max(0, medOvEnd-medOvStart);
   return {
-    coarseSec:coarseSec, wins:wins, topHalf:topHalf,
-    verifiedScore:medianOf(topHalf.map(function(w){return w.score})),
+    coarseSec:coarseSec, wins:wins, topHalf:topHalf, bottomHalf:bottomHalf,
+    verifiedScore:verifiedScore,
+    bottomMedian:bottomMedian, consistencyRatio:consistencyRatio, consistencyApplies:consistencyApplies, consistencyOk:consistencyOk,
     medianOffset:medOff,
     bestScore:byScore[0].score,
     spread:Math.max.apply(null,offs)-Math.min.apply(null,offs),
@@ -1404,8 +1432,8 @@ function runAnalysis(){
       evals.sort(function(a,b){ if(Math.abs(b.rawPerSecond-a.rawPerSecond)>1e-9) return b.rawPerSecond-a.rawPerSecond; if(Math.abs(b.verifiedScore-a.verifiedScore)>1e-9) return b.verifiedScore-a.verifiedScore; return a.spread-b.spread; });
       _scratchEvals=evals;
       setBarPct(49,'Analyzing'); // event: candidate verification done
-      log('Verified candidates (verified = median of top-half window scores):');
-      evals.forEach(function(e3,i){ log('  '+(i+1)+'. coarse '+e3.coarseSec.toFixed(3)+'s · verified '+e3.verifiedScore.toFixed(4)+' · best window '+e3.bestScore.toFixed(4)+' · median offset '+e3.medianOffset.toFixed(3)+'s · spread '+(isFinite(e3.spread)?e3.spread.toFixed(3)+'s':'n/a')+' · windows '+e3.wins.length+' · raw score '+e3.rawScore.toFixed(1)+' · raw/s '+(typeof e3.rawPerSecond==='number'?e3.rawPerSecond.toFixed(1):'n/a')); });
+      log('Verified candidates (verified = median of top-half window scores; bottom/top = bottom-half median ÷ verified — consistency gate needs ≥ 0.25):');
+      evals.forEach(function(e3,i){ log('  '+(i+1)+'. coarse '+e3.coarseSec.toFixed(3)+'s · verified '+e3.verifiedScore.toFixed(4)+' · bottom-half median '+(typeof e3.bottomMedian==='number'?e3.bottomMedian.toFixed(4):'n/a')+' · bottom/top ratio '+(typeof e3.consistencyRatio==='number'?e3.consistencyRatio.toFixed(2):'n/a')+' · best window '+e3.bestScore.toFixed(4)+' · median offset '+e3.medianOffset.toFixed(3)+'s · spread '+(isFinite(e3.spread)?e3.spread.toFixed(3)+'s':'n/a')+' · windows '+e3.wins.length+' · raw score '+e3.rawScore.toFixed(1)+' · raw/s '+(typeof e3.rawPerSecond==='number'?e3.rawPerSecond.toFixed(1):'n/a')); });
       var winner=evals[0];
       log('Winner: coarse candidate '+winner.coarseSec.toFixed(3)+'s · verified '+winner.verifiedScore.toFixed(4)+' — per-window table:');
       winner.wins.forEach(function(w){ log('  win @ '+w.start.toFixed(1)+'s: offset '+w.offset.toFixed(3)+'s · score '+w.score.toFixed(4)+' · RMS '+w.rms.toFixed(4)); });
@@ -1431,6 +1459,14 @@ function runAnalysis(){
       // that passes either path is accepted; its median verified offset
       // becomes the result. The analysis fails only when NO candidate
       // passes either path.
+      // A8 CONSISTENCY GATE: meeting a path is not enough — the
+      // candidate must also pass the consistency check (bottom-half
+      // window median ≥ 0.25 × the verified top-half median; vacuous
+      // with < 4 windows). A consistency failure is treated exactly
+      // like a gate failure: the winner falls through, a fallthrough
+      // candidate is skipped. Threshold 0.25 is calibrated (Nov 13,
+      // 17 passing dumps): the wrong IMG_0554 winner measured 0.172;
+      // the lowest true pairs measured 0.360 / 0.365 / 0.422.
       var gateVerdict=function(cand){
         var candRawPerSecond=(typeof cand.rawPerSecond==='number'&&isFinite(cand.rawPerSecond))?cand.rawPerSecond:0;
         var bestOther=0;
@@ -1438,10 +1474,25 @@ function runAnalysis(){
         var ratio=(bestOther>0)?(candRawPerSecond/bestOther):(candRawPerSecond>0?Infinity:0);
         var standard=cand.verifiedScore>=0.08;
         var quiet=cand.verifiedScore>=0.03&&isFinite(cand.spread)&&cand.spread<=0.05&&ratio>=1.3;
-        return {standard:standard, quiet:quiet, passes:(standard||quiet), rawPerSecond:candRawPerSecond, bestOther:bestOther, ratio:ratio};
+        var consistencyOk=cand.consistencyOk!==false;
+        return {standard:standard, quiet:quiet, consistencyOk:consistencyOk, passes:((standard||quiet)&&consistencyOk), rawPerSecond:candRawPerSecond, bestOther:bestOther, ratio:ratio};
       };
       var gateStatsText=function(cand,gv){
         return 'verified '+cand.verifiedScore.toFixed(4)+' · spread '+(isFinite(cand.spread)?cand.spread.toFixed(3)+'s':'n/a')+' · raw-ratio '+(isFinite(gv.ratio)?gv.ratio.toFixed(2):'inf')+' (raw/s '+gv.rawPerSecond.toFixed(1)+' vs best other '+(gv.bestOther>0?gv.bestOther.toFixed(1):'n/a')+')';
+      };
+      var consistencyPassText=function(cand){
+        if(!cand.consistencyApplies) return 'consistency check n/a ('+cand.wins.length+' windows < 4)';
+        return 'consistency check passed (bottom/top ratio '+(typeof cand.consistencyRatio==='number'?cand.consistencyRatio.toFixed(2):'n/a')+' ≥ 0.25)';
+      };
+      var consistencyRejectText=function(cand){
+        return 'rejected by consistency check: bottom/top ratio '+(typeof cand.consistencyRatio==='number'?cand.consistencyRatio.toFixed(2):'n/a')+' < 0.25 (bottom-half median '+(typeof cand.bottomMedian==='number'?cand.bottomMedian.toFixed(4):'n/a')+' vs verified '+cand.verifiedScore.toFixed(4)+')';
+      };
+      var gateFailReason=function(cand,gv){
+        if((gv.standard||gv.quiet)&&!gv.consistencyOk) return consistencyRejectText(cand)+' — a gate path was met, but the match does not hold across the whole clip';
+        var r='neither standard (verified ≥ 0.08) nor quiet-consistency (verified ≥ 0.03, spread ≤ 0.05s, raw-ratio ≥ 1.30) path met';
+        if(!gv.consistencyOk) r+='; also '+consistencyRejectText(cand);
+        else r+=' — '+consistencyPassText(cand);
+        return r;
       };
       var gateOrder=[winner];
       var restEvals=evals.slice(1);
@@ -1460,9 +1511,9 @@ function runAnalysis(){
         var gcand=gateOrder[go], gv2=gateVerdict(gcand), grank=evals.indexOf(gcand)+1;
         if(gv2.passes){ accepted=gcand; acceptedVerdict=gv2; acceptedRank=grank; break; }
         if(gcand===winner){
-          log('Confidence gate: FAILED — winner '+gateStatsText(gcand,gv2)+' — neither standard (verified ≥ 0.08) nor quiet-consistency (verified ≥ 0.03, spread ≤ 0.05s, raw-ratio ≥ 1.30) path met'+(restEvals.length?(' — evaluating remaining candidates (fallthrough).'):(' — no remaining candidates.')));
+          log('Confidence gate: FAILED — winner '+gateStatsText(gcand,gv2)+' — '+gateFailReason(gcand,gv2)+(restEvals.length?(' — evaluating remaining candidates (fallthrough).'):(' — no remaining candidates.')));
         } else {
-          log('Confidence gate: fallthrough candidate #'+grank+' (coarse '+gcand.coarseSec.toFixed(3)+'s) FAILED — '+gateStatsText(gcand,gv2)+' — neither standard (verified ≥ 0.08) nor quiet-consistency (verified ≥ 0.03, spread ≤ 0.05s, raw-ratio ≥ 1.30) path met.');
+          log('Confidence gate: fallthrough candidate #'+grank+' (coarse '+gcand.coarseSec.toFixed(3)+'s) FAILED — '+gateStatsText(gcand,gv2)+' — '+gateFailReason(gcand,gv2)+'.');
         }
       }
       if(!accepted){
@@ -1470,9 +1521,9 @@ function runAnalysis(){
         throw new Error('Sync analysis failed');
       }
       if(accepted===winner){
-        log('Confidence gate: accepted via '+(acceptedVerdict.standard?'standard':'quiet-consistency')+' path — winner '+gateStatsText(accepted,acceptedVerdict)+' — analysis accepted.');
+        log('Confidence gate: accepted via '+(acceptedVerdict.standard?'standard':'quiet-consistency')+' path — winner '+gateStatsText(accepted,acceptedVerdict)+' — '+consistencyPassText(accepted)+' — analysis accepted.');
       } else {
-        log('Confidence gate: ACCEPTED via fallthrough — candidate #'+acceptedRank+' (coarse '+accepted.coarseSec.toFixed(3)+'s) accepted via '+(acceptedVerdict.standard?'standard':'quiet-consistency')+' path — '+gateStatsText(accepted,acceptedVerdict)+' — analysis accepted.');
+        log('Confidence gate: ACCEPTED via fallthrough — candidate #'+acceptedRank+' (coarse '+accepted.coarseSec.toFixed(3)+'s) accepted via '+(acceptedVerdict.standard?'standard':'quiet-consistency')+' path — '+gateStatsText(accepted,acceptedVerdict)+' — '+consistencyPassText(accepted)+' — analysis accepted.');
         log('Fallthrough winner: coarse candidate '+accepted.coarseSec.toFixed(3)+'s · verified '+accepted.verifiedScore.toFixed(4)+' — per-window table:');
         accepted.wins.forEach(function(w){ log('  win @ '+w.start.toFixed(1)+'s: offset '+w.offset.toFixed(3)+'s · score '+w.score.toFixed(4)+' · RMS '+w.rms.toFixed(4)); });
         if(accepted.wins.length<2){
