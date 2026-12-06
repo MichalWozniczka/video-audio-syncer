@@ -59,8 +59,6 @@ button{appearance:none;border:0;border-radius:999px;padding:11px 16px;font-weigh
 #generateRow.show{display:flex}
 #generateRow .primary{width:auto;margin-top:0}
 .previewHeader{font-size:20px;font-weight:800;letter-spacing:-.02em}
-.previewSub{display:none;color:var(--muted);font-size:12.5px;margin-top:3px}
-.previewSub.show{display:block}
 .progress i{display:block;height:100%;background:var(--accent);width:0%;transition:width .45s ease;border-radius:999px}
 #progText,#exportProgText{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;font-family:ui-monospace,Menlo,monospace;font-size:12px;font-weight:700;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.7),0 0 3px rgba(0,0,0,.55);white-space:nowrap;pointer-events:none}
 .procWrap{align-items:center;gap:10px}
@@ -72,6 +70,10 @@ button{appearance:none;border:0;border-radius:999px;padding:11px 16px;font-weigh
 .bigoffset{font-size:22px;font-weight:800;letter-spacing:-.02em}
 .cands{display:flex;gap:6px;flex-wrap:wrap}
 .cand{background:var(--card2);color:var(--text);border:1px solid var(--line);padding:7px 12px;font-size:13px}
+.altSync{display:none;margin-top:12px}
+.altSync.show{display:block}
+.altSyncTitle{font-size:12.5px;color:var(--muted);text-align:center;margin-bottom:6px}
+.altSync .cands{justify-content:center}
 .playerSec{margin-top:14px;display:none}
 .playerSec.show{display:block}
 video.main{width:100%;border-radius:12px;background:#000;max-height:52vh;display:block}
@@ -141,7 +143,7 @@ input[type=range]{flex:1;accent-color:var(--accent);min-width:120px}
 <body>
 <div class="wrap">
   <h1>Sync My Dance</h1>
-  <p class="sub">Upload a video with the music playing in the background, plus the clean audio (a music file, video, or screen recording), and get your video back with the music auto-synced on top.</p>
+  <p class="sub">Your raw video with room audio<br>+ your clean audio track (audio and video files supported)<br>= your dance video synced to the audio perfectly</p>
   <div class="recoveredNotice" id="recoveredNotice" role="alert"><span id="recoveredNoticeText"></span><button type="button" id="btnDismissRecovered">Dismiss</button></div>
   <div class="grid">
     <div class="drop" id="dropDance" tabindex="0">
@@ -158,9 +160,7 @@ input[type=range]{flex:1;accent-color:var(--accent);min-width:120px}
     <video class="main sourceHidden" id="vid" playsinline preload="metadata"></video>
     <div class="result" id="resultBox">
       <span class="bigoffset previewHeader" id="offsetBig">Preview</span>
-      <div class="cands" id="candRow"></div>
     </div>
-    <div class="previewSub" id="previewSub">Preview only — save for Full video</div>
     <div id="resultArea"></div>
     <div id="downloadWrap"></div>
     <div class="progress procWrap" id="exportProgWrap"><span class="procLabel">Exporting</span><div class="barTrack"><i id="exportProgBar"></i><span id="exportProgText"></span></div><button type="button" class="secondary" id="btnExportCancel">Cancel</button></div>
@@ -190,6 +190,10 @@ input[type=range]{flex:1;accent-color:var(--accent);min-width:120px}
         <button type="button" class="offBtn" id="offMinus" aria-label="Offset minus 0.02 seconds">◀</button>
         <input type="text" class="offInput" id="offInput" value="0.000" inputmode="decimal" autocomplete="off" aria-label="Offset from detected sync, in seconds">
         <button type="button" class="offBtn" id="offPlus" aria-label="Offset plus 0.02 seconds">▶</button>
+      </div>
+      <div class="altSync" id="altSyncSec">
+        <div class="altSyncTitle">Alternate sync points</div>
+        <div class="cands" id="candRow"></div>
       </div>
       <div class="resyncRow">
         <button type="button" class="secondary" id="btnResync" disabled>Re-sync</button>
@@ -570,7 +574,7 @@ function collectEnvProbes(){
   try{ p.inIframe=(window.self!==window.top)?'yes':'no'; }catch(e){ p.inIframe='threw '+(e.name||'Error')+': '+(e.message||e); }
   try{ p.windowOrigin=String(window.origin); }catch(e){ p.windowOrigin='threw '+(e.message||e); }
   try{ p.locationOrigin=String(location.origin); }catch(e){ p.locationOrigin='threw '+(e.message||e); }
-  try{ p.locationHref=String(location.href); }catch(e){ p.locationHref=''; }
+  try{ p.locationHref=String(location.origin||''); }catch(e){ p.locationHref=''; }
   p.crossOriginIsolated=(typeof window.crossOriginIsolated!=='undefined')?String(window.crossOriginIsolated):'undefined';
   p.sharedArrayBufferType=typeof SharedArrayBuffer;
   p.decompressionStreamType=typeof DecompressionStream;
@@ -611,7 +615,7 @@ function probesToText(p){
     'In iframe (window.self !== window.top): '+p.inIframe,
     'window.origin: '+p.windowOrigin,
     'location.origin: '+p.locationOrigin,
-    'location.href: '+p.locationHref,
+    'location.origin (full page URL omitted): '+p.locationHref,
     'crossOriginIsolated: '+p.crossOriginIsolated,
     'typeof SharedArrayBuffer: '+p.sharedArrayBufferType,
     'typeof DecompressionStream: '+p.decompressionStreamType,
@@ -686,7 +690,7 @@ function buildDiagnosticsText(){
     'Video/Audio Syncer — Diagnostics dump',
     'Timestamp (ISO): '+now.toISOString(),
     'Timestamp (local): '+now.toString(),
-    'Page URL: '+String(location.href),
+    'Page origin: '+String(location.origin),
     'User agent: '+String(navigator.userAgent||''),
     'Platform: '+String(navigator.platform||''),
     'Vendor: '+String(navigator.vendor||''),
@@ -947,7 +951,7 @@ function handleFile(f,which){
   detectedOffset=0; audioPos=0; generatedOnce=false; appliedSnapshot=null;
   try{ var _tl0=$('timeline'); if(_tl0) _tl0.classList.remove('show'); var _ss0=$('settingsSec'); if(_ss0) _ss0.classList.remove('show'); var _eh0=$('editVideoHeader'); if(_eh0) _eh0.classList.remove('show'); }catch(e){}
   var rb=$('btnResync'); if(rb) rb.disabled=true;
-  $('resultBox').classList.remove('show'); var _ps0=$('previewSub'); if(_ps0) _ps0.classList.remove('show'); $('downloadWrap').innerHTML=''; $('resultArea').innerHTML=''; $('resultArea').classList.remove('show'); resultVideoEl=null;
+  $('resultBox').classList.remove('show'); $('downloadWrap').innerHTML=''; $('resultArea').innerHTML=''; $('resultArea').classList.remove('show'); resultVideoEl=null;
   $(which==='dance'?'metaDance':'metaSong').textContent=f.name+' · '+fmtSize(f.size);
   $(which==='dance'?'dropDance':'dropSong').classList.add('has');
   log((which==='dance'?'Video: ':'Audio: ')+f.name+' · '+fmtSize(f.size));
@@ -1358,6 +1362,7 @@ function tick(){ return new Promise(function(r){setTimeout(r,30)}); }
 // ---------- analysis (runs automatically when both files are present) ----------
 function showCandidates(coarse){
   var row=$('candRow'); row.innerHTML='';
+  var altSec=$('altSyncSec'); if(altSec) altSec.classList.remove('show');
   if(!coarse||!coarse.candidates||coarse.candidates.length<2) return;
   var top=coarse.candidates[0];
   if(!(top.score>0&&coarse.candidates[1].score>top.score*0.90)) return;
@@ -1373,6 +1378,7 @@ function showCandidates(coarse){
     });
     row.appendChild(b);
   });
+  if(altSec&&row.children.length) altSec.classList.add('show');
 }
 function runAnalysis(){
   if(analysisPromise&&analysisState==="running") return analysisPromise;
@@ -1789,10 +1795,10 @@ $('btnResync').addEventListener('click',function(){
 window.addEventListener('resize',function(){ layoutTimeline(); buildFilmstrip(); });
 
 // ---------- settings ----------
-document.querySelectorAll('input[name=quality]').forEach(function(r){ r.addEventListener('change',function(){ invalidateExport('export quality changed'); updatePreviewSub(); updateApplyEditsState(); log('Export quality changed to '+(r.value==='full'?'Full':r.value+'p')+' — any direct-export result is now invalidated like a cached export; no render happens until Download or the next Generate (which will use the direct-export path only if the new quality is Full with no trim, otherwise the proxy path).'); }); });
+document.querySelectorAll('input[name=quality]').forEach(function(r){ r.addEventListener('change',function(){ invalidateExport('export quality changed'); updateApplyEditsState(); log('Export quality changed to '+(r.value==='full'?'Full':r.value+'p')+' — any direct-export result is now invalidated like a cached export; no render happens until Download or the next Generate (which will use the direct-export path only if the new quality is Full with no trim, otherwise the proxy path).'); }); });
 $('blend').addEventListener('input',function(e){ blendVal=parseInt(e.target.value,10)/100; $('blendVal').textContent=e.target.value+'%'; updateApplyEditsState(); });
 
-// ---------- Apply edits enablement + Preview subheading ----------
+// ---------- Apply edits enablement ----------
 // Apply edits is DISABLED whenever the editor's current settings exactly
 // match appliedSnapshot (the last applied/generated settings). Any
 // change — offset (incl. the additional-offset delta, via effOffset),
@@ -1813,13 +1819,6 @@ function updateApplyEditsState(){
   var b=$('btnGenerate'); if(!b) return;
   var busy=false; try{ busy=!!(isGenerating||pipelineRunning); }catch(e){}
   b.disabled = busy || !danceFile || !songFile || settingsMatchApplied();
-}
-function updatePreviewSub(){
-  var el=$('previewSub'); if(!el) return;
-  var qe=document.querySelector('input[name=quality]:checked');
-  var label='Full';
-  if(qe){ var sp=qe.parentElement?qe.parentElement.querySelector('span'):null; if(sp&&sp.textContent) label=sp.textContent; }
-  el.textContent='Preview only — save for '+label+' video';
 }
 $('blend').addEventListener('change',invalidateDownload);
 
@@ -4090,7 +4089,6 @@ function showResult(blob, opts){
   // Generation is fully complete — only NOW does the Preview block appear
   // (header + subheading + player + Download row).
   $('resultBox').classList.add('show');
-  var _psub=$('previewSub'); if(_psub){ _psub.classList.add('show'); updatePreviewSub(); }
   // A result on screen means a generation has completed successfully:
   // this unlocks Generate (for re-generating after edits), Cancel
   // during subsequent runs, and the single bottom Start over button.
@@ -4235,7 +4233,7 @@ function resetAll(){
   $('blend').value=0; $('blendVal').textContent='0%';
   $('offInput').value='0.000';
   $('btnResync').disabled=true;
-  $('resultBox').classList.remove('show'); var _ps9=$('previewSub'); if(_ps9) _ps9.classList.remove('show'); updatePreviewSub(); $('offsetBig').textContent='Preview'; $('candRow').innerHTML='';
+  $('resultBox').classList.remove('show'); $('offsetBig').textContent='Preview'; $('candRow').innerHTML=''; var _as9=$('altSyncSec'); if(_as9) _as9.classList.remove('show');
   $('downloadWrap').innerHTML='';
   var area=$('resultArea'); area.innerHTML=''; area.classList.remove('show');
   $('filmstrip').innerHTML='';
